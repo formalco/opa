@@ -507,13 +507,13 @@ func makeDisjointSets(livevars ast.VarSet, query ast.Body) (*unionFind, bool) {
 				if root.constant != nil && !root.constant.Equal(b) {
 					return nil, false
 				}
-				root.constant = b
+				root.constant = b.Copy()
 			case bIsVar && ast.IsConstant(a.Value):
 				root := uf.MakeSet(b.Value)
 				if root.constant != nil && !root.constant.Equal(a) {
 					return nil, false
 				}
-				root.constant = a
+				root.constant = a.Copy()
 			}
 		}
 	}

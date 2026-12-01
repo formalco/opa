@@ -4393,3 +4393,34 @@ func TestPartialEvalIndexedLookups(t *testing.T) {
 		})
 	}
 }
+
+func TestPartialSharedInputAndCompilerConcurrently(t *testing.T) {
+	t.Parallel()
+
+	compiler := ast.MustCompileModules(map[string]string{"test.rego": `package test
+
+p := {"resource": r, "user": input.user} if {
+	r := input.resource
+	input.unknown.allowed
+}`})
+	input := ast.MustParseTerm(`{"resource": {"name": "db", "tags": ["a", "b"]}, "user": {"id": "u1"}}`).Value
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 20 {
+				_, err := New(
+					Query("data.test.p = x"),
+					Compiler(compiler),
+					ParsedInput(input),
+					Unknowns([]string{"input.unknown"}),
+				).Partial(t.Context())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
