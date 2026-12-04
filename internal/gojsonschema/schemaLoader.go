@@ -31,6 +31,7 @@ type SchemaLoader struct {
 	ValidatePatterns bool
 	// AllowNet is the list of hosts that remote references may be fetched
 	// from. A nil list permits any host; a non-nil empty list permits none.
+	// A non-nil list also denies file:// references.
 	AllowNet []string
 	// Context, when set, aborts in-flight remote reference fetches. Callers
 	// that have one -- evaluation, which holds the query's context -- should

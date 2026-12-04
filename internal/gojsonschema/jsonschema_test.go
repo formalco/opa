@@ -273,6 +273,47 @@ func TestAllowNetIsPerSchemaLoader(t *testing.T) {
 	})
 }
 
+func TestAllowNetDeniesFileRefs(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "schema.json")
+	if err := os.WriteFile(path, []byte(`{"type": "string"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(t.TempDir(), "missing.json")
+
+	compile := func(target string, allowNet []string) error {
+		sl := NewSchemaLoader()
+		sl.AllowNet = allowNet
+		schema := fmt.Sprintf(`{"$ref": %q}`, "file://"+filepath.ToSlash(target))
+		_, err := sl.Compile(NewStringLoader(schema))
+		return err
+	}
+
+	t.Run("nil list permits file refs", func(t *testing.T) {
+		if err := compile(path, nil); err != nil {
+			t.Fatalf("expected file reference to be permitted, got %v", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		note     string
+		allowNet []string
+	}{
+		{note: "empty list", allowNet: []string{}},
+		{note: "non-empty list", allowNet: []string{"example.com"}},
+	} {
+		// The missing file must give the same error as the existing one, or
+		// the error would still reveal whether a path exists.
+		for _, target := range []string{path, missing} {
+			t.Run(tc.note+" denies "+filepath.Base(target), func(t *testing.T) {
+				err := compile(target, tc.allowNet)
+				if err == nil || !strings.Contains(err.Error(), "local reference loading disabled") {
+					t.Fatalf("expected local reference loading to be disabled, got %v", err)
+				}
+			})
+		}
+	}
+}
+
 func TestAllowNetIsCheckedOnRedirects(t *testing.T) {
 	var srv *httptest.Server
 
