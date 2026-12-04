@@ -3751,6 +3751,7 @@ supposed to connect to for retrieving remote schemas.
 #### Note
 
 - To forbid all network access in schema checking, set `allow_net` to `[]`
+- Whenever `allow_net` is set, `file://` references in schemas are rejected.
 - Host names are checked against the list as-is, so adding `127.0.0.1` to `allow_net`,
   and referencing a schema from `http://localhost/` will _fail_.
 - Metaschemas for different JSON Schema draft versions are not subject to this

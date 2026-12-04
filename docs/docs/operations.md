@@ -135,7 +135,7 @@ opa build ./policies --capabilities ./capability-built-in-plus.json
 
 ### Network
 
-When passing a capabilities definition file via `--capabilities`, one can restrict which hosts remote schema definitions can be retrieved from. For example, a `capabilities.json` containing the json below would disallow fetching remote schemas from any host but "kubernetesjsonschema.dev". Setting `allow_net` to an empty array would prohibit fetching any remote schemas.
+When passing a capabilities definition file via `--capabilities`, one can restrict which hosts remote schema definitions can be retrieved from. For example, a `capabilities.json` containing the json below would disallow fetching remote schemas from any host but "kubernetesjsonschema.dev". Setting `allow_net` to an empty array would prohibit fetching any remote schemas. Whenever `allow_net` is set, `file://` references in schemas are rejected as well.
 
 ```json title="capabilities.json"
 {

@@ -52,7 +52,8 @@ const maxRemoteRefRedirects = 10
 // remoteRefLimits bounds the outbound requests a loader may make while
 // resolving remote references. The zero value is unrestricted.
 type remoteRefLimits struct {
-	// A nil set permits any host; an empty set permits none.
+	// A nil set permits any host; an empty set permits none. Any non-nil set
+	// also denies file:// references, which name no host to check.
 	allowNet map[string]struct{}
 
 	// LoadJSON takes no arguments, so the context rides on the loader instead.
@@ -209,6 +210,9 @@ func (l *jsonReferenceLoader) LoadJSON() (any, error) {
 	refToURL.GetUrl().Fragment = ""
 
 	if reference.HasFileScheme {
+		if l.limits.allowNet != nil {
+			return nil, fmt.Errorf("local reference loading disabled: %s", reference.String())
+		}
 
 		filename := strings.TrimPrefix(refToURL.String(), "file://")
 		filename, err = url.QueryUnescape(filename)
