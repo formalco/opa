@@ -741,3 +741,36 @@ allow if {
 		t.Fatalf("expected 0 resolver calls when path is unknown, got %d", unknownBodyRes.callCount())
 	}
 }
+
+func TestInputEvalResolverIndexedReadOverNullBase(t *testing.T) {
+	ctx := t.Context()
+	pq, err := New(
+		Query("data.test.first"),
+		Module("test.rego", `package test
+first := input.table_paths[0]
+`),
+	).PrepareForEval(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := &funcResolver{
+		fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+			return resolver.Result{Value: ast.MustParseTerm(`["sales.orders", "sales.users"]`).Value}, nil
+		},
+	}
+
+	rs, err := pq.Eval(ctx,
+		EvalInput(map[string]any{"table_paths": nil}),
+		EvalResolver(ast.MustParseRef("input.table_paths"), res),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rs) != 1 || rs[0].Expressions[0].Value != "sales.orders" {
+		t.Fatalf("expected sales.orders, got %v", rs)
+	}
+	if res.callCount() != 1 {
+		t.Fatalf("expected 1 resolver call, got %d", res.callCount())
+	}
+}

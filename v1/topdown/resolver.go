@@ -64,6 +64,22 @@ func (t *resolverTrie) hasResolver() bool {
 	return false
 }
 
+func (t *resolverTrie) evalResolver(e *eval, isInput bool, in resolver.Input) (ast.Value, error) {
+	if e.traceEnabled {
+		// avoid leaking pointer if trace is disabled
+		cpy := in.Ref
+		e.traceWasm(e.query[e.index], &cpy)
+	}
+	if !isInput && e.data != nil {
+		return nil, errInScopeWithStmt
+	}
+	result, err := t.r.Eval(e.ctx, in)
+	if err != nil {
+		return nil, err
+	}
+	return result.Value, nil
+}
+
 func (t *resolverTrie) Resolve(e *eval, ref ast.Ref) (ast.Value, error) {
 	e.metrics.Timer(metrics.RegoExternalResolve).Start()
 	defer e.metrics.Timer(metrics.RegoExternalResolve).Stop()
@@ -72,9 +88,6 @@ func (t *resolverTrie) Resolve(e *eval, ref ast.Ref) (ast.Value, error) {
 		return nil, nil
 	}
 	isInput := len(ref) > 0 && ref[0].Equal(ast.InputRootDocument)
-	if isInput && e.targetStack.Prefixed(ref) {
-		return nil, nil
-	}
 	node := t
 	for i, t := range ref {
 		child, ok := node.children[t.Value]
@@ -87,31 +100,19 @@ func (t *resolverTrie) Resolve(e *eval, ref ast.Ref) (ast.Value, error) {
 			if isInput {
 				inRef = ref
 			}
-			in := resolver.Input{
+			val, err := node.evalResolver(e, isInput, resolver.Input{
 				Ref:     inRef,
 				Input:   e.input,
 				Metrics: e.metrics,
-			}
-			if e.traceEnabled {
-				// avoid leaking pointer if trace is disabled
-				cpy := in.Ref
-				e.traceWasm(e.query[e.index], &cpy)
-			}
-			if !isInput && e.data != nil {
-				return nil, errInScopeWithStmt
-			}
-			result, err := node.r.Eval(e.ctx, in)
-			if err != nil {
+			})
+			if err != nil || val == nil {
 				return nil, err
 			}
-			if result.Value == nil {
-				return nil, nil
-			}
-			val, err := result.Value.Find(ref[i+1:])
+			found, err := val.Find(ref[i+1:])
 			if err != nil {
 				return nil, nil
 			}
-			return val, nil
+			return found, nil
 		}
 	}
 	return node.mktree(e, resolver.Input{
@@ -127,21 +128,7 @@ func (t *resolverTrie) mktree(e *eval, in resolver.Input) (ast.Value, error) {
 		return nil, nil
 	}
 	if t.r != nil {
-		if e.traceEnabled {
-			cpy := in.Ref
-			e.traceWasm(e.query[e.index], &cpy)
-		}
-		if !isInput && e.data != nil {
-			return nil, errInScopeWithStmt
-		}
-		result, err := t.r.Eval(e.ctx, in)
-		if err != nil {
-			return nil, err
-		}
-		if result.Value == nil {
-			return nil, nil
-		}
-		return result.Value, nil
+		return t.evalResolver(e, isInput, in)
 	}
 	if isInput && e.input != nil {
 		if existing, err := e.input.Value.Find(in.Ref[1:]); err == nil {

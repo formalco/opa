@@ -1692,23 +1692,21 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 		plugged[i] = b1.Plug(ref[i])
 	}
 
-	if refContainsNonScalar(plugged) || e.targetStack.Prefixed(plugged) || inputHasNonObjectAncestor(e.input, plugged) || !e.external.Matches(plugged) {
+	if !e.matchesInputExternal(plugged) {
 		return false, nil
 	}
 	if e.partial() && e.saveSet.Covers(plugged) {
 		return false, nil
 	}
 
+	baseVal, nonObjectAncestor := lookupInputForExternal(e.input, e.external, plugged)
+	if nonObjectAncestor {
+		return false, nil
+	}
+
 	extVal, err := e.external.Resolve(e, plugged)
 	if err != nil {
 		return true, err
-	}
-
-	var baseVal ast.Value
-	if e.input != nil {
-		if v, findErr := e.input.Value.Find(plugged[1:]); findErr == nil {
-			baseVal = v
-		}
 	}
 
 	var resolved ast.Value
@@ -1755,26 +1753,46 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 	return true, eval.eval(iter)
 }
 
-// inputHasNonObjectAncestor reports whether input (or any existing strict
-// ancestor of ref within input) is a non-object value, in which case ref
-// cannot traverse through it to reach an external resolver.
-func inputHasNonObjectAncestor(input *ast.Term, ref ast.Ref) bool {
+func (e *eval) matchesInputExternal(ref ast.Ref) bool {
+	return e.external != nil && len(ref) >= 2 && !e.targetStack.Prefixed(ref) && !refContainsNonScalar(ref) && e.external.Matches(ref)
+}
+
+// lookupInputForExternal walks input along ref[1:] once, returning the base
+// value at ref (if any) and whether an existing strict ancestor above the
+// matched resolver is non-object.
+func lookupInputForExternal(input *ast.Term, ext *resolverTrie, ref ast.Ref) (ast.Value, bool) {
 	if input == nil {
-		return false
+		return nil, false
+	}
+	var node *resolverTrie
+	if ext != nil {
+		node = ext.children[ref[0].Value]
 	}
 	cur := input
 	for i := 1; i < len(ref); i++ {
+		if node != nil && node.r != nil {
+			// A resolver is mounted at this ancestor; it owns this subtree
+			// even if the base input currently holds null or a placeholder.
+			v, err := cur.Value.Find(ref[i:])
+			if err != nil {
+				return nil, false
+			}
+			return v, false
+		}
 		obj, ok := cur.Value.(ast.Object)
 		if !ok {
-			return true
+			return nil, true
 		}
 		child := obj.Get(ref[i])
 		if child == nil {
-			return false
+			return nil, false
 		}
 		cur = child
+		if node != nil {
+			node = node.children[ref[i].Value]
+		}
 	}
-	return false
+	return cur.Value, false
 }
 
 func (e *eval) biunifyComprehension(a, b *ast.Term, b1, b2 *bindings, swap bool, iter unifyIterator) error {
@@ -2267,7 +2285,7 @@ func (e *evalResolver) Resolve(ref ast.Ref) (ast.Value, error) {
 	}
 
 	if ref[0].Equal(ast.InputRootDocument) {
-		if e.e.external != nil && len(ref) >= 2 && !e.e.targetStack.Prefixed(ref) && !refContainsNonScalar(ref) && e.e.external.Matches(ref) {
+		if e.e.matchesInputExternal(ref) {
 			e.e.instr.stopTimer(evalOpResolve)
 			return nil, ast.UnknownValueErr{}
 		}
