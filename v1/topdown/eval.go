@@ -1727,6 +1727,29 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 		}
 	}
 
+	if e.input != nil {
+		if descendants := e.targetStack.Descendants(plugged); len(descendants) > 0 {
+			pairs := make([][2]*ast.Term, 0, len(descendants))
+			for _, target := range descendants {
+				v, findErr := e.input.Value.Find(target[1:])
+				if findErr != nil {
+					continue
+				}
+				subRef := make(ast.Ref, 1+len(target)-len(plugged))
+				subRef[0] = plugged[0]
+				copy(subRef[1:], target[len(plugged):])
+				pairs = append(pairs, [2]*ast.Term{ast.NewTerm(subRef), ast.NewTerm(v)})
+			}
+			if len(pairs) > 0 {
+				mergedTerm, mergeErr := mergeTermWithValues(ast.NewTerm(resolved), pairs)
+				if mergeErr != nil {
+					return true, mergeErr
+				}
+				resolved = mergedTerm.Value
+			}
+		}
+	}
+
 	eval := evalTerm{
 		e:            e,
 		ref:          ref,

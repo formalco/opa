@@ -243,6 +243,22 @@ func (s *refStack) Prefixed(ref ast.Ref) bool {
 	return false
 }
 
+// Descendants returns all stacked refs strictly below prefix, in push order.
+func (s *refStack) Descendants(prefix ast.Ref) []ast.Ref {
+	if s == nil {
+		return nil
+	}
+	var out []ast.Ref
+	for _, elem := range s.sl.Slice() {
+		for _, ref := range elem.refs {
+			if len(ref) > len(prefix) && ref.HasPrefix(prefix) {
+				out = append(out, ref)
+			}
+		}
+	}
+	return out
+}
+
 type comprehensionCache struct {
 	stack util.SliceStack[comprehensionCacheFrame]
 }

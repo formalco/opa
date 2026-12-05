@@ -520,6 +520,36 @@ out := x if { x := helper with input.http.body as "override" }`),
 			t.Fatalf("expected 0 resolver calls, got %d", bodyRes.callCount())
 		}
 	})
+
+	t.Run("with child field wins over parent resolver", func(t *testing.T) {
+		httpRes := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: ast.MustParseTerm(`{"method":"POST","body":"from-resolver"}`).Value}, nil
+			},
+		}
+		pq, err := New(
+			Query("data.test.out"),
+			Module("test.rego", `package test
+import rego.v1
+helper := {"parent": input.http, "child": input.http.body}
+out := x if { x := helper with input.http.body as "override" }`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"http": map[string]any{"method": "GET"}}),
+			EvalResolver(ast.MustParseRef("input.http"), httpRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		parent := got["parent"].(map[string]any)
+		if got["child"] != "override" || parent["body"] != "override" || parent["method"] != "POST" {
+			t.Fatalf("unexpected result: %v", got)
+		}
+	})
 }
 
 func TestInputEvalResolverWithPartialEvaluation(t *testing.T) {
