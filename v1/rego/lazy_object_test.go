@@ -239,3 +239,37 @@ allow if {
 		t.Fatalf("expected 0 hook calls during Partial, got %d", hooks.callCount("risk"))
 	}
 }
+
+func TestLazyObjectMembershipIndexingDoesNotForceUnreachedKeys(t *testing.T) {
+	hooks := &mapResolver{
+		values: map[string]ast.Value{
+			"a": ast.String("match"),
+			"b": ast.String("ignored"),
+		},
+		errs: map[string]error{
+			"b": errors.New("must not resolve b"),
+		},
+	}
+	input := ast.NewLazyObject(&mapResolver{
+		values: map[string]ast.Value{
+			"admin": ast.Boolean(true),
+			"hooks": ast.NewLazyObject(hooks),
+		},
+	})
+
+	rs, err := evalLazyPolicy(t, `package test
+import rego.v1
+
+allow if { input.admin }
+else if { "match" in input.hooks }
+`, input)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(rs) != 1 || rs[0].Expressions[0].Value != true {
+		t.Fatalf("expected allow=true, got %v", rs)
+	}
+	if hooks.callCount("a") != 0 || hooks.callCount("b") != 0 {
+		t.Fatalf("expected 0 hook calls, got a=%d b=%d", hooks.callCount("a"), hooks.callCount("b"))
+	}
+}

@@ -359,6 +359,9 @@ func FindResolved(v Value, path Ref) (Value, error) {
 		}
 		cur = term.Value
 	}
+	if _, ok := cur.(*resolverObj); ok {
+		return nil, UnknownValueErr{}
+	}
 	return cur, nil
 }
 
