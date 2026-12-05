@@ -4504,7 +4504,7 @@ func (e evalTerm) enumerateUnknownKeys(iter unifyIterator, handleErr func(error)
 	prefix := e.pluggedPrefix()
 
 	for _, k := range e.e.saveSet.Keys(prefix) {
-		if term, _ := e.get(k); term != nil {
+		if e.hasEnumeratedKey(k) {
 			continue // already covered by the concrete enumeration above
 		}
 		// Nothing concrete to descend into: save the whole remaining reference.
@@ -4528,6 +4528,21 @@ func (e evalTerm) enumerateUnknownKeys(iter unifyIterator, handleErr func(error)
 	}
 
 	return nil
+}
+
+// hasEnumeratedKey reports whether k was already visited by concrete
+// enumeration without forcing unresolved lazy object keys.
+func (e evalTerm) hasEnumeratedKey(k *ast.Term) bool {
+	if obj, ok := e.term.Value.(ast.Object); ok {
+		if _, err := ast.FindResolved(obj, ast.Ref{k}); err == nil {
+			return true
+		} else if ast.IsUnknownValueErr(err) {
+			return slices.ContainsFunc(obj.Keys(), k.Equal)
+		}
+		return false
+	}
+	term, _ := e.get(k)
+	return term != nil
 }
 
 // evalTermNext is the evalTerm counterpart of enumerateNext: it lets the

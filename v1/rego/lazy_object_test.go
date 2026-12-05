@@ -304,3 +304,37 @@ func TestLazyObjectJSONFilterDescendsIntoNestedLazyObject(t *testing.T) {
 		t.Fatalf("expected only risk to resolve, got risk=%d unused=%d", hooks.callCount("risk"), hooks.callCount("unused"))
 	}
 }
+
+func TestLazyObjectDynamicPartialDoesNotResolveUnknownKey(t *testing.T) {
+	inputResolver := &mapResolver{
+		values: map[string]ast.Value{
+			"env": ast.String("prod"),
+		},
+		errs: map[string]error{
+			"hooks": errors.New("must not resolve unknown hooks during dynamic partial"),
+		},
+	}
+	input := ast.NewLazyObject(inputResolver)
+
+	pq, err := rego.New(
+		rego.Query("data.test.allow"),
+		rego.Module("test.rego", `package test
+import rego.v1
+allow if {
+	some k
+	input[k].risk.ok
+}
+`),
+		rego.Unknowns([]string{"input.hooks"}),
+		rego.ParsedInput(input),
+	).Partial(context.Background())
+	if err != nil {
+		t.Fatalf("Partial failed: %v", err)
+	}
+	if len(pq.Queries) == 0 {
+		t.Fatal("expected residual query for unknown input.hooks")
+	}
+	if inputResolver.callCount("hooks") != 0 {
+		t.Fatalf("expected 0 calls to unknown hooks key, got %d", inputResolver.callCount("hooks"))
+	}
+}
