@@ -1773,6 +1773,11 @@ func lookupInputForExternal(input *ast.Term, ext *resolverTrie, ref ast.Ref) (as
 		if node != nil && node.r != nil {
 			// A resolver is mounted at this ancestor; it owns this subtree
 			// even if the base input currently holds null or a placeholder.
+			// Only merge base fields when the base value is an object; arrays
+			// and scalars are replaced wholesale by the resolver.
+			if _, isObj := cur.Value.(ast.Object); !isObj {
+				return nil, false
+			}
 			v, err := cur.Value.Find(ref[i:])
 			if err != nil {
 				return nil, false
