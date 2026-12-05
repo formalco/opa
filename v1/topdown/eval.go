@@ -1692,7 +1692,7 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 		plugged[i] = b1.Plug(ref[i])
 	}
 
-	if refContainsNonScalar(plugged) || e.targetStack.Prefixed(plugged) || !e.external.Matches(plugged) {
+	if refContainsNonScalar(plugged) || e.targetStack.Prefixed(plugged) || inputHasNonObjectAncestor(e.input, plugged) || !e.external.Matches(plugged) {
 		return false, nil
 	}
 	if e.partial() && e.saveSet.Covers(plugged) {
@@ -1753,6 +1753,28 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 		rbindings:    b2,
 	}
 	return true, eval.eval(iter)
+}
+
+// inputHasNonObjectAncestor reports whether input (or any existing strict
+// ancestor of ref within input) is a non-object value, in which case ref
+// cannot traverse through it to reach an external resolver.
+func inputHasNonObjectAncestor(input *ast.Term, ref ast.Ref) bool {
+	if input == nil {
+		return false
+	}
+	cur := input
+	for i := 1; i < len(ref); i++ {
+		obj, ok := cur.Value.(ast.Object)
+		if !ok {
+			return true
+		}
+		child := obj.Get(ref[i])
+		if child == nil {
+			return false
+		}
+		cur = child
+	}
+	return false
 }
 
 func (e *eval) biunifyComprehension(a, b *ast.Term, b1, b2 *bindings, swap bool, iter unifyIterator) error {

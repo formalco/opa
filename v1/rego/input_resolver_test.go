@@ -556,6 +556,133 @@ out := x if { x := helper with input.http.headers.auth as "override" }`),
 			t.Fatalf("unexpected result: %v", got)
 		}
 	})
+
+	t.Run("mktree returns undefined when all child resolvers return nil", func(t *testing.T) {
+		nilRes := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: nil}, nil
+			},
+		}
+		pq, err := New(
+			Query("data.test.is_obj"),
+			Module("test.rego", `package test
+import rego.v1
+default is_obj := false
+is_obj if { is_object(input.http) }`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{}),
+			EvalResolver(ast.MustParseRef("input.http.body"), nilRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 1 || rs[0].Expressions[0].Value != false {
+			t.Fatalf("expected is_obj=false when child resolver returns nil, got %v", rs)
+		}
+	})
+
+	t.Run("non-object ancestor in input is not clobbered", func(t *testing.T) {
+		bodyRes := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{}, errors.New("must not be called when ancestor is non-object")
+			},
+		}
+		pq, err := New(
+			Query("data.test.out"),
+			Module("test.rego", `package test
+import rego.v1
+out := {
+	"http": input.http,
+	"has_body": object.get(input, ["http", "body"], "missing"),
+}`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"http": "not-an-object"}),
+			EvalResolver(ast.MustParseRef("input.http.body"), bodyRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		if got["http"] != "not-an-object" {
+			t.Fatalf("got http=%v, want not-an-object", got["http"])
+		}
+		if bodyRes.callCount() != 0 {
+			t.Fatalf("expected 0 resolver calls for non-object ancestor, got %d", bodyRes.callCount())
+		}
+
+		pq2, err := New(
+			Query("data.test.body"),
+			Module("test.rego", `package test
+body := input.http.body`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err = pq2.Eval(ctx,
+			EvalInput(map[string]any{"http": "not-an-object"}),
+			EvalResolver(ast.MustParseRef("input.http.body"), bodyRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 0 {
+			t.Fatalf("expected undefined, got %v", rs)
+		}
+		if bodyRes.callCount() != 0 {
+			t.Fatalf("expected 0 resolver calls, got %d", bodyRes.callCount())
+		}
+
+		rs, err = pq2.Eval(ctx,
+			EvalInput("scalar-root"),
+			EvalResolver(ast.MustParseRef("input.http.body"), bodyRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 0 {
+			t.Fatalf("expected undefined for scalar root input, got %v", rs)
+		}
+		if bodyRes.callCount() != 0 {
+			t.Fatalf("expected 0 resolver calls for scalar root input, got %d", bodyRes.callCount())
+		}
+	})
+
+	t.Run("with descendant on prefix resolver preserves override", func(t *testing.T) {
+		hooksRes := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: ast.MustParseTerm(`{"foo":{"score":1,"ok":true}}`).Value}, nil
+			},
+		}
+		pq, err := New(
+			Query("data.test.out"),
+			Module("test.rego", `package test
+import rego.v1
+helper := input.hooks.foo
+out := x if { x := helper with input.hooks.foo.score as 99 }`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{}),
+			EvalResolver(ast.MustParseRef("input.hooks"), hooksRes),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		if fmt.Sprint(got["score"]) != "99" || got["ok"] != true {
+			t.Fatalf("unexpected result: %v", got)
+		}
+	})
 }
 
 func TestInputEvalResolverWithPartialEvaluation(t *testing.T) {

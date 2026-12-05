@@ -143,6 +143,13 @@ func (t *resolverTrie) mktree(e *eval, in resolver.Input) (ast.Value, error) {
 		}
 		return result.Value, nil
 	}
+	if isInput && e.input != nil {
+		if existing, err := e.input.Value.Find(in.Ref[1:]); err == nil {
+			if _, ok := existing.(ast.Object); !ok {
+				return nil, nil
+			}
+		}
+	}
 	obj := ast.NewObjectWithCapacity(len(t.children))
 	for k, child := range t.children {
 		childRef := append(in.Ref[:len(in.Ref):len(in.Ref)], ast.NewTerm(k))
@@ -153,6 +160,9 @@ func (t *resolverTrie) mktree(e *eval, in resolver.Input) (ast.Value, error) {
 		if v != nil {
 			obj.Insert(ast.NewTerm(k), ast.NewTerm(v))
 		}
+	}
+	if isInput && obj.Len() == 0 {
+		return nil, nil
 	}
 	return obj, nil
 }
