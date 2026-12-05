@@ -1641,6 +1641,12 @@ func (e *eval) biunifyRef(a, b *ast.Term, b1, b2 *bindings, iter unifyIterator) 
 	var termbindings *bindings
 
 	if ref[0].Equal(ast.InputRootDocument) {
+		if e.external != nil && len(ref) >= 2 {
+			handled, err := e.biunifyInputExternalRef(ref, b, b1, b2, iter)
+			if handled || err != nil {
+				return err
+			}
+		}
 		term = e.input
 		termbindings = b1
 	} else {
@@ -1666,6 +1672,155 @@ func (e *eval) biunifyRef(a, b *ast.Term, b1, b2 *bindings, iter unifyIterator) 
 	}
 
 	return eval.eval(iter)
+}
+
+func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *bindings, iter unifyIterator) (bool, error) {
+	plugged := make(ast.Ref, 1, len(ref))
+	plugged[0] = ref[0]
+	for i := 1; i < len(ref); i++ {
+		term := b1.Plug(ref[i])
+		if !term.IsGround() {
+			break
+		}
+		plugged = append(plugged, term)
+	}
+	groundLen := len(plugged)
+	if groundLen < 2 {
+		return false, nil
+	}
+
+	if !e.matchesInputExternal(plugged) {
+		return false, nil
+	}
+	if e.partial() && e.saveSet.Covers(plugged) {
+		return false, nil
+	}
+
+	baseVal, nonObjectAncestor := lookupInputForExternal(e.input, e.external, plugged)
+	if nonObjectAncestor {
+		return false, nil
+	}
+
+	extVal, replaceBase, err := e.external.resolve(e, plugged)
+	if err != nil {
+		return true, err
+	}
+
+	var resolved ast.Value
+	switch {
+	case replaceBase:
+		if extVal == nil {
+			return true, nil
+		}
+		resolved = extVal
+	case extVal == nil && baseVal == nil:
+		return true, nil
+	case extVal == nil:
+		resolved = baseVal
+	case baseVal == nil:
+		resolved = extVal
+	default:
+		var ok bool
+		resolved, ok = merge(extVal, baseVal)
+		if !ok {
+			return true, mergeConflictErr(ref[0].Location)
+		}
+	}
+
+	if e.input != nil {
+		for _, target := range e.targetStack.Descendants(plugged) {
+			v, findErr := e.input.Value.Find(target[1:])
+			if findErr != nil {
+				continue
+			}
+			resolved = replaceAtPath(resolved, target[len(plugged):], ast.NewTerm(v))
+		}
+	}
+
+	eval := evalTerm{
+		e:            e,
+		ref:          ref,
+		pos:          groundLen,
+		bindings:     b1,
+		term:         ast.NewTerm(resolved),
+		termbindings: b1,
+		rterm:        b,
+		rbindings:    b2,
+	}
+	return true, eval.eval(iter)
+}
+
+func (e *eval) matchesInputExternal(ref ast.Ref) bool {
+	return e.external != nil && len(ref) >= 2 && !e.targetStack.Prefixed(ref) && !refContainsNonScalar(ref) && e.external.Matches(ref)
+}
+
+// replaceAtPath returns a copy of dst with path replaced wholesale by
+// replacement, cloning objects along path so cached resolver values are never
+// mutated and object hashes remain valid.
+func replaceAtPath(dst ast.Value, path ast.Ref, replacement *ast.Term) ast.Value {
+	if len(path) == 0 {
+		return replacement.Value
+	}
+	obj, ok := dst.(ast.Object)
+	if !ok {
+		return makeTree(path, replacement).Value
+	}
+	cloned := ast.NewObjectWithCapacity(obj.Len() + 1)
+	obj.Foreach(func(k, v *ast.Term) {
+		if !k.Equal(path[0]) {
+			cloned.Insert(k, v)
+		}
+	})
+	var child ast.Value
+	if len(path) == 1 {
+		child = replacement.Value
+	} else {
+		var existing ast.Value
+		if c := obj.Get(path[0]); c != nil {
+			existing = c.Value
+		}
+		child = replaceAtPath(existing, path[1:], replacement)
+	}
+	cloned.Insert(path[0], ast.NewTerm(child))
+	return cloned
+}
+
+// lookupInputForExternal walks input along ref[1:] once, returning the base
+// value at ref (if any) and whether an existing strict ancestor above the
+// matched resolver is non-object.
+func lookupInputForExternal(input *ast.Term, ext *resolverTrie, ref ast.Ref) (ast.Value, bool) {
+	if input == nil {
+		return nil, false
+	}
+	var node *resolverTrie
+	if ext != nil {
+		node = ext.children[ref[0].Value]
+	}
+	cur := input
+	for i := 1; i < len(ref); i++ {
+		if node != nil && node.r != nil {
+			// A resolver is mounted at this ancestor; it owns this subtree
+			// even if the base input currently holds null or a placeholder.
+			v, err := cur.Value.Find(ref[i:])
+			if err != nil {
+				return nil, false
+			}
+			return v, false
+		}
+		obj, ok := cur.Value.(ast.Object)
+		if !ok {
+			return nil, true
+		}
+		child := obj.Get(ref[i])
+		if child == nil {
+			return nil, false
+		}
+		cur = child
+		if node != nil {
+			node = node.children[ref[i].Value]
+		}
+	}
+	return cur.Value, false
 }
 
 func (e *eval) biunifyComprehension(a, b *ast.Term, b1, b2 *bindings, swap bool, iter unifyIterator) error {
@@ -2158,6 +2313,10 @@ func (e *evalResolver) Resolve(ref ast.Ref) (ast.Value, error) {
 	}
 
 	if ref[0].Equal(ast.InputRootDocument) {
+		if e.e.matchesInputExternal(ref) {
+			e.e.instr.stopTimer(evalOpResolve)
+			return nil, ast.UnknownValueErr{}
+		}
 		if e.e.input != nil {
 			v, err := e.e.input.Value.Find(ref[1:])
 			if err != nil {
