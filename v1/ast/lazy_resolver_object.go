@@ -145,7 +145,11 @@ func (ro *resolverObj) Foreach(f func(*Term, *Term)) {
 }
 
 func (ro *resolverObj) Filter(filter Object) (Object, error) {
-	return ro.force().Filter(filter)
+	v, err := filterObject(ro, filter)
+	if err != nil {
+		return nil, err
+	}
+	return v.(Object), nil
 }
 
 func (ro *resolverObj) Map(f func(*Term, *Term) (*Term, *Term, error)) (Object, error) {

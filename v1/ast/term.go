@@ -2845,12 +2845,12 @@ func filterObject(o Value, filter Value) (Value, error) {
 			}
 		}
 		return NewSet(terms...), nil
-	case *object:
+	case Object:
 		values := NewObject()
 
-		iterObj := v
-		other := filteredObj
-		if v.Len() < filteredObj.Len() {
+		iterObj := Object(v)
+		other := Object(filteredObj)
+		if _, isLazy := v.(*resolverObj); isLazy || filteredObj.Len() < v.Len() {
 			iterObj = filteredObj
 			other = v
 		}

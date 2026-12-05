@@ -273,3 +273,34 @@ else if { "match" in input.hooks }
 		t.Fatalf("expected 0 hook calls, got a=%d b=%d", hooks.callCount("a"), hooks.callCount("b"))
 	}
 }
+
+func TestLazyObjectJSONFilterDescendsIntoNestedLazyObject(t *testing.T) {
+	hooks := &mapResolver{
+		values: map[string]ast.Value{
+			"risk":   ast.MustInterfaceToValue(map[string]any{"score": 7}),
+			"unused": ast.MustInterfaceToValue(map[string]any{"score": 1}),
+		},
+	}
+	input := ast.NewLazyObject(&mapResolver{
+		values: map[string]ast.Value{
+			"hooks": ast.NewLazyObject(hooks),
+		},
+	})
+
+	pq, err := rego.New(
+		rego.Query(`json.filter(input, ["hooks/risk/score"])`),
+	).PrepareForEval(context.Background())
+	if err != nil {
+		t.Fatalf("PrepareForEval failed: %v", err)
+	}
+	rs, err := pq.Eval(context.Background(), rego.EvalParsedInput(input))
+	if err != nil {
+		t.Fatalf("Eval failed: %v", err)
+	}
+	if len(rs) != 1 {
+		t.Fatalf("expected 1 result, got %v", rs)
+	}
+	if hooks.callCount("risk") != 1 || hooks.callCount("unused") != 0 {
+		t.Fatalf("expected only risk to resolve, got risk=%d unused=%d", hooks.callCount("risk"), hooks.callCount("unused"))
+	}
+}
