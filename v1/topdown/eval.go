@@ -1675,21 +1675,18 @@ func (e *eval) biunifyRef(a, b *ast.Term, b1, b2 *bindings, iter unifyIterator) 
 }
 
 func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *bindings, iter unifyIterator) (bool, error) {
-	groundLen := 1
-	for groundLen < len(ref) {
-		if !b1.Plug(ref[groundLen]).IsGround() {
+	plugged := make(ast.Ref, 1, len(ref))
+	plugged[0] = ref[0]
+	for i := 1; i < len(ref); i++ {
+		term := b1.Plug(ref[i])
+		if !term.IsGround() {
 			break
 		}
-		groundLen++
+		plugged = append(plugged, term)
 	}
+	groundLen := len(plugged)
 	if groundLen < 2 {
 		return false, nil
-	}
-
-	plugged := make(ast.Ref, groundLen)
-	plugged[0] = ref[0]
-	for i := 1; i < groundLen; i++ {
-		plugged[i] = b1.Plug(ref[i])
 	}
 
 	if !e.matchesInputExternal(plugged) {
