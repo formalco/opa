@@ -140,6 +140,9 @@ func TestNewLazyObjectEqualCompareJSONAndTypeName(t *testing.T) {
 	if ast.Compare(strict, lazy) != 0 || ast.Compare(lazy, strict) != 0 {
 		t.Fatal("expected lazy and strict objects to compare equal")
 	}
+	if strict.Compare(lazy) != 0 || lazy.Compare(strict) != 0 || lazy.Compare(ast.NewLazyObject(r)) != 0 {
+		t.Fatal("expected direct Object.Compare with lazy right operand to succeed")
+	}
 	raw, err := ast.JSON(lazy)
 	if err != nil {
 		t.Fatalf("unexpected JSON error: %v", err)

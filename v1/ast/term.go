@@ -2414,7 +2414,10 @@ func (obj *object) sortedKeys() []*objectElem {
 // Compare compares obj to other, return <0, 0, or >0 if it is less than, equal to,
 // or greater than other.
 func (obj *object) Compare(other Value) int {
-	if x, ok := other.(*lazyObj); ok {
+	switch x := other.(type) {
+	case *lazyObj:
+		other = x.force()
+	case *resolverObj:
 		other = x.force()
 	}
 	if c := valueTypeCompare(obj, other); c != 0 {
