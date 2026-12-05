@@ -6,8 +6,10 @@ package rego
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -773,4 +775,180 @@ first := input.table_paths[0]
 	if res.callCount() != 1 {
 		t.Fatalf("expected 1 resolver call, got %d", res.callCount())
 	}
+}
+
+func TestInputEvalResolverWithDescendantReplacesObject(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("leaf resolver replaced by object and empty object", func(t *testing.T) {
+		pq, err := New(
+			Query(`{
+				"replaced": data.test.replaced,
+				"emptied": data.test.emptied,
+				"untouched": data.test.untouched,
+			}`),
+			Module("test.rego", `package test
+helper := input.http.body
+replaced := x if { x := helper with input.http.body.a as {"z": 3} }
+emptied := x if { x := helper with input.http.body.a as {} }
+untouched := helper
+`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		shared := ast.MustParseTerm(`{"a": {"old": 1, "z": 0}, "b": 2}`).Value
+		res := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: shared}, nil
+			},
+		}
+
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"http": map[string]any{}}),
+			EvalResolver(ast.MustParseRef("input.http.body"), res),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		replaced := got["replaced"].(map[string]any)
+		if !reflect.DeepEqual(replaced, map[string]any{"a": map[string]any{"z": json.Number("3")}, "b": json.Number("2")}) {
+			t.Fatalf("replaced leaked old keys: %#v", replaced)
+		}
+		emptied := got["emptied"].(map[string]any)
+		if !reflect.DeepEqual(emptied, map[string]any{"a": map[string]any{}, "b": json.Number("2")}) {
+			t.Fatalf("emptied did not replace with {}: %#v", emptied)
+		}
+		untouched := got["untouched"].(map[string]any)
+		if !reflect.DeepEqual(untouched, map[string]any{"a": map[string]any{"old": json.Number("1"), "z": json.Number("0")}, "b": json.Number("2")}) {
+			t.Fatalf("shared resolver object was mutated: %#v", untouched)
+		}
+	})
+
+	t.Run("prefix resolver replaced by object", func(t *testing.T) {
+		pq, err := New(
+			Query("data.test.out"),
+			Module("test.rego", `package test
+helper := input.hooks
+out := x if { x := helper with input.hooks.foo as {"ok": true} }
+`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: ast.MustParseTerm(`{"foo": {"score": 1, "ok": false}}`).Value}, nil
+			},
+		}
+
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{}),
+			EvalResolver(ast.MustParseRef("input.hooks"), res),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		if !reflect.DeepEqual(got, map[string]any{"foo": map[string]any{"ok": true}}) {
+			t.Fatalf("expected foo replaced wholesale, got %#v", got)
+		}
+	})
+}
+
+func TestInputEvalResolverNonObjectReplacementAndNilFallback(t *testing.T) {
+	ctx := t.Context()
+
+	t.Run("non-object resolver value hides stale base fields", func(t *testing.T) {
+		pq, err := New(
+			Query("data.test.val"),
+			Module("test.rego", `package test
+val := input.http.body.a
+`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: ast.String("raw-text")}, nil
+			},
+		}
+
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"http": map[string]any{"body": map[string]any{"a": 1}}}),
+			EvalResolver(ast.MustParseRef("input.http.body"), res),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rs) != 0 {
+			t.Fatalf("expected undefined when resolver replaced object with string, got %v", rs)
+		}
+	})
+
+	t.Run("nil resolver falls back to base array for both whole and indexed reads", func(t *testing.T) {
+		pq, err := New(
+			Query(`{"all": data.test.all, "first": data.test.first}`),
+			Module("test.rego", `package test
+all := input.items
+first := input.items[0]
+`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: nil}, nil
+			},
+		}
+
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"items": []any{"a", "b"}}),
+			EvalResolver(ast.MustParseRef("input.items"), res),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		if !reflect.DeepEqual(got, map[string]any{"all": []any{"a", "b"}, "first": "a"}) {
+			t.Fatalf("expected fallback to base array, got %#v", got)
+		}
+	})
+
+	t.Run("array resolver replaces element objects without retaining old base fields", func(t *testing.T) {
+		pq, err := New(
+			Query("data.test.first"),
+			Module("test.rego", `package test
+first := input.items[0]
+`),
+		).PrepareForEval(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res := &funcResolver{
+			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
+				return resolver.Result{Value: ast.MustParseTerm(`[{"new": 2}]`).Value}, nil
+			},
+		}
+
+		rs, err := pq.Eval(ctx,
+			EvalInput(map[string]any{"items": []any{map[string]any{"old": 1}}}),
+			EvalResolver(ast.MustParseRef("input.items"), res),
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := rs[0].Expressions[0].Value.(map[string]any)
+		if !reflect.DeepEqual(got, map[string]any{"new": json.Number("2")}) {
+			t.Fatalf("expected old array element fields to be dropped, got %#v", got)
+		}
+	})
 }

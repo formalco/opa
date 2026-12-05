@@ -1704,13 +1704,18 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 		return false, nil
 	}
 
-	extVal, err := e.external.Resolve(e, plugged)
+	extVal, replaceBase, err := e.external.resolve(e, plugged)
 	if err != nil {
 		return true, err
 	}
 
 	var resolved ast.Value
 	switch {
+	case replaceBase:
+		if extVal == nil {
+			return true, nil
+		}
+		resolved = extVal
 	case extVal == nil && baseVal == nil:
 		return true, nil
 	case extVal == nil:
@@ -1731,12 +1736,7 @@ func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *binding
 			if findErr != nil {
 				continue
 			}
-			override := makeTree(target[len(plugged):], ast.NewTerm(v)).Value
-			var ok bool
-			resolved, ok = merge(override, resolved)
-			if !ok {
-				return true, mergeConflictErr(ref[0].Location)
-			}
+			resolved = replaceAtPath(resolved, target[len(plugged):], ast.NewTerm(v))
 		}
 	}
 
@@ -1757,6 +1757,37 @@ func (e *eval) matchesInputExternal(ref ast.Ref) bool {
 	return e.external != nil && len(ref) >= 2 && !e.targetStack.Prefixed(ref) && !refContainsNonScalar(ref) && e.external.Matches(ref)
 }
 
+// replaceAtPath returns a copy of dst with path replaced wholesale by
+// replacement, cloning objects along path so cached resolver values are never
+// mutated and object hashes remain valid.
+func replaceAtPath(dst ast.Value, path ast.Ref, replacement *ast.Term) ast.Value {
+	if len(path) == 0 {
+		return replacement.Value
+	}
+	obj, ok := dst.(ast.Object)
+	if !ok {
+		return makeTree(path, replacement).Value
+	}
+	cloned := ast.NewObjectWithCapacity(obj.Len() + 1)
+	obj.Foreach(func(k, v *ast.Term) {
+		if !k.Equal(path[0]) {
+			cloned.Insert(k, v)
+		}
+	})
+	var child ast.Value
+	if len(path) == 1 {
+		child = replacement.Value
+	} else {
+		var existing ast.Value
+		if c := obj.Get(path[0]); c != nil {
+			existing = c.Value
+		}
+		child = replaceAtPath(existing, path[1:], replacement)
+	}
+	cloned.Insert(path[0], ast.NewTerm(child))
+	return cloned
+}
+
 // lookupInputForExternal walks input along ref[1:] once, returning the base
 // value at ref (if any) and whether an existing strict ancestor above the
 // matched resolver is non-object.
@@ -1773,11 +1804,6 @@ func lookupInputForExternal(input *ast.Term, ext *resolverTrie, ref ast.Ref) (as
 		if node != nil && node.r != nil {
 			// A resolver is mounted at this ancestor; it owns this subtree
 			// even if the base input currently holds null or a placeholder.
-			// Only merge base fields when the base value is an object; arrays
-			// and scalars are replaced wholesale by the resolver.
-			if _, isObj := cur.Value.(ast.Object); !isObj {
-				return nil, false
-			}
 			v, err := cur.Value.Find(ref[i:])
 			if err != nil {
 				return nil, false

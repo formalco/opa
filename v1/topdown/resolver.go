@@ -81,18 +81,26 @@ func (t *resolverTrie) evalResolver(e *eval, isInput bool, in resolver.Input) (a
 }
 
 func (t *resolverTrie) Resolve(e *eval, ref ast.Ref) (ast.Value, error) {
+	val, _, err := t.resolve(e, ref)
+	return val, err
+}
+
+// resolve looks up ref against the resolver trie. When a mounted ancestor
+// resolver returns a non-nil, non-object value (such as a scalar or array),
+// replaceBase is true so callers do not fall back to or merge stale base input.
+func (t *resolverTrie) resolve(e *eval, ref ast.Ref) (ast.Value, bool, error) {
 	e.metrics.Timer(metrics.RegoExternalResolve).Start()
 	defer e.metrics.Timer(metrics.RegoExternalResolve).Stop()
 
 	if t == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	isInput := len(ref) > 0 && ref[0].Equal(ast.InputRootDocument)
 	node := t
 	for i, t := range ref {
 		child, ok := node.children[t.Value]
 		if !ok {
-			return nil, nil
+			return nil, false, nil
 		}
 		node = child
 		if node.r != nil {
@@ -106,20 +114,22 @@ func (t *resolverTrie) Resolve(e *eval, ref ast.Ref) (ast.Value, error) {
 				Metrics: e.metrics,
 			})
 			if err != nil || val == nil {
-				return nil, err
+				return nil, false, err
 			}
+			_, isObj := val.(ast.Object)
 			found, err := val.Find(ref[i+1:])
 			if err != nil {
-				return nil, nil
+				return nil, !isObj, nil
 			}
-			return found, nil
+			return found, !isObj, nil
 		}
 	}
-	return node.mktree(e, resolver.Input{
+	val, err := node.mktree(e, resolver.Input{
 		Ref:     ref,
 		Input:   e.input,
 		Metrics: e.metrics,
 	})
+	return val, false, err
 }
 
 func (t *resolverTrie) mktree(e *eval, in resolver.Input) (ast.Value, error) {
