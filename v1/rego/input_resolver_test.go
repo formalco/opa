@@ -524,15 +524,20 @@ out := x if { x := helper with input.http.body as "override" }`),
 	t.Run("with child field wins over parent resolver", func(t *testing.T) {
 		httpRes := &funcResolver{
 			fn: func(context.Context, resolver.Input) (resolver.Result, error) {
-				return resolver.Result{Value: ast.MustParseTerm(`{"method":"POST","body":"from-resolver"}`).Value}, nil
+				return resolver.Result{Value: ast.MustParseTerm(`{"method":"POST","body":"from-resolver","headers":{"auth":"orig","x":"1"}}`).Value}, nil
 			},
 		}
 		pq, err := New(
 			Query("data.test.out"),
 			Module("test.rego", `package test
 import rego.v1
-helper := {"parent": input.http, "child": input.http.body}
-out := x if { x := helper with input.http.body as "override" }`),
+expected := {"method": "POST", "body": "from-resolver", "headers": {"auth": "override", "x": "1"}}
+helper := {
+	"parent": input.http,
+	"child": input.http.headers.auth,
+	"in_set": input.http in {expected},
+}
+out := x if { x := helper with input.http.headers.auth as "override" }`),
 		).PrepareForEval(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -546,7 +551,8 @@ out := x if { x := helper with input.http.body as "override" }`),
 		}
 		got := rs[0].Expressions[0].Value.(map[string]any)
 		parent := got["parent"].(map[string]any)
-		if got["child"] != "override" || parent["body"] != "override" || parent["method"] != "POST" {
+		headers := parent["headers"].(map[string]any)
+		if got["child"] != "override" || headers["auth"] != "override" || parent["method"] != "POST" || got["in_set"] != true {
 			t.Fatalf("unexpected result: %v", got)
 		}
 	})
