@@ -382,6 +382,17 @@ func (q *Query) WithEvaluatedRuleTracker(t *EvaluatedRuleTracker) *Query {
 // evaluation may produce additional support modules that should be used in
 // conjunction with the partially evaluated queries.
 func (q *Query) PartialRun(ctx context.Context) (partials []ast.Body, support []*ast.Module, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if lazyErr, ok := r.(ast.LazyObjectErr); ok {
+				partials = nil
+				support = nil
+				err = lazyErr.Err
+				return
+			}
+			panic(r)
+		}
+	}()
 	q.partialNamespace = cmp.Or(q.partialNamespace, "partial")
 	if q.evaluated != nil && q.compiler != nil {
 		q.evaluated.WithAnnotationSet(q.compiler.GetAnnotationSet())
@@ -555,7 +566,16 @@ func (q *Query) Run(ctx context.Context) (QueryResultSet, error) {
 
 // Iter executes the query and invokes the iter function with query results
 // produced by evaluating the query.
-func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) error {
+func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if lazyErr, ok := r.(ast.LazyObjectErr); ok {
+				err = lazyErr.Err
+				return
+			}
+			panic(r)
+		}
+	}()
 	// Query evaluation must not be allowed if the compiler has errors and is in an undefined, possibly inconsistent state
 	if q.compiler != nil && len(q.compiler.Errors) > 0 {
 		return &Error{Code: InternalErr, Message: "compiler has errors"}
@@ -618,7 +638,8 @@ func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) error {
 	}
 	e.caller = e
 	q.metrics.Timer(metrics.RegoQueryEval).Start()
-	err := e.Run(func(e *eval) error {
+	defer q.metrics.Timer(metrics.RegoQueryEval).Stop()
+	err = e.Run(func(e *eval) error {
 		qr := make(QueryResult, e.bindings.size())
 		_ = e.bindings.Iter(nil, func(k, v *ast.Term) error {
 			qr[k.Value.(ast.Var)] = v
@@ -648,6 +669,5 @@ func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) error {
 		}
 	}
 
-	q.metrics.Timer(metrics.RegoQueryEval).Stop()
 	return err
 }

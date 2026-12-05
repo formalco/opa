@@ -244,6 +244,8 @@ func valueToInterface(v Value, resolver Resolver, opt JSONOpt) (any, error) {
 			return valueToInterface(v.force(), resolver, opt)
 		}
 		return v.native, nil
+	case *resolverObj:
+		return valueToInterface(v.force(), resolver, opt)
 	case Set:
 		buf := make([]any, 0, v.Len())
 		iter := func(x *Term) error {
@@ -371,6 +373,8 @@ func CopyValue(v Value) Value {
 	case Set:
 		return v.Copy()
 	case *object:
+		return v.Copy()
+	case *resolverObj:
 		return v.Copy()
 	case *ArrayComprehension:
 		return v.Copy()
@@ -2442,6 +2446,8 @@ func (obj *object) Equal(other Value) bool {
 	case *object:
 		ob2 = v
 	case *lazyObj:
+		return obj.Equal(v.force())
+	case *resolverObj:
 		return obj.Equal(v.force())
 	}
 

@@ -111,8 +111,13 @@ func Compare(a, b any) int {
 		return slices.CompareFunc(a.elems, b.(*Array).elems, TermValueCompare)
 	case *lazyObj:
 		return Compare(a.force(), b)
+	case *resolverObj:
+		return Compare(a.force(), b)
 	case *object:
-		if x, ok := b.(*lazyObj); ok {
+		switch x := b.(type) {
+		case *lazyObj:
+			b = x.force()
+		case *resolverObj:
 			b = x.force()
 		}
 		return a.Compare(b.(*object))

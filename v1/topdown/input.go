@@ -57,6 +57,8 @@ func mergeTermWithValues(exist *ast.Term, pairs [][2]*ast.Term) (*ast.Term, erro
 						obj.Insert(target[i], makeTree(target[i+1:], pair[1]))
 						done = true
 					} else { // child is object
+						child = child.Copy()
+						obj.Insert(target[i], child)
 						node = child
 					}
 				}

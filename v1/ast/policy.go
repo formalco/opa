@@ -1837,6 +1837,8 @@ func Copy(x any) any {
 		return x.Copy()
 	case *object:
 		return x.Copy()
+	case *resolverObj:
+		return x.Copy()
 	case *Array:
 		return x.Copy()
 	case Ref:

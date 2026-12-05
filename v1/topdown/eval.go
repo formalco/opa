@@ -2159,8 +2159,12 @@ func (e *evalResolver) Resolve(ref ast.Ref) (ast.Value, error) {
 
 	if ref[0].Equal(ast.InputRootDocument) {
 		if e.e.input != nil {
-			v, err := e.e.input.Value.Find(ref[1:])
+			v, err := ast.FindResolved(e.e.input.Value, ref[1:])
 			if err != nil {
+				if ast.IsUnknownValueErr(err) {
+					e.e.instr.stopTimer(evalOpResolve)
+					return nil, err
+				}
 				v = nil
 			}
 			e.e.instr.stopTimer(evalOpResolve)

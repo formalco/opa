@@ -11,7 +11,8 @@ import (
 
 // TypeName returns a human readable name for the AST element type.
 func TypeName(x any) string {
-	if _, ok := x.(*lazyObj); ok {
+	switch x.(type) {
+	case *lazyObj, *resolverObj:
 		return "object"
 	}
 	return strings.ToLower(reflect.Indirect(reflect.ValueOf(x)).Type().Name())
