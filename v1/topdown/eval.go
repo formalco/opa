@@ -4460,7 +4460,7 @@ func (e evalTerm) next(iter unifyIterator, plugged *ast.Term) error {
 
 	term, bindings := e.get(plugged)
 	if term == nil {
-		return nil
+		return ast.ResolverError(e.term.Value)
 	}
 
 	cpy := e
@@ -4618,6 +4618,9 @@ func (e evalTerm) enumerate(iter unifyIterator) error {
 		// Bind the method value once, outside the loop: a func literal — or a method
 		// value materialized per iteration — escapes to the heap on every key.
 		ki := v.KeysIterator()
+		if err := ast.ResolverError(v); err != nil {
+			return err
+		}
 		for k, more := ki.Next(); more; k, more = ki.Next() {
 			en.key = k
 			err := e.e.biunify(k, e.ref[e.pos], e.termbindings, e.bindings, call)

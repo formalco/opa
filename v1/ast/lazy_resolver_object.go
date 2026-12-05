@@ -21,37 +21,117 @@ type ObjectResolver interface {
 	Keys() ([]string, error)
 }
 
-// LazyObjectErr wraps an error returned by an ObjectResolver during Object
-// operations that cannot return an error directly. Topdown evaluation
-// entrypoints recover LazyObjectErr and return its underlying Err.
-type LazyObjectErr struct {
-	Err error
-}
-
-func (e LazyObjectErr) Error() string {
-	return e.Err.Error()
-}
-
-func (e LazyObjectErr) Unwrap() error {
-	return e.Err
-}
-
 // NewLazyObject returns a lazy Object backed by r. Keys are resolved on demand
 // via r.Get and memoized per object. Copy and string-key Insert preserve
-// laziness without resolving unrelated keys.
+// laziness without resolving unrelated keys. If r.Get or r.Keys returns an
+// error, the first error is recorded on the object (and any copies made via
+// Copy) and can be retrieved via LazyObjectError or ResolverError.
 func NewLazyObject(r ObjectResolver) Object {
 	if r == nil {
 		return NewObject()
 	}
-	return &resolverObj{resolver: r}
+	return &resolverObj{resolver: r, errState: &lazyErrState{}}
+}
+
+type lazyErrState struct {
+	mu  sync.Mutex
+	err error
+}
+
+func (s *lazyErrState) record(err error) {
+	if s == nil || err == nil {
+		return
+	}
+	s.mu.Lock()
+	if s.err == nil {
+		s.err = err
+	}
+	s.mu.Unlock()
+}
+
+func (s *lazyErrState) load() error {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	err := s.err
+	s.mu.Unlock()
+	return err
 }
 
 type resolverObj struct {
 	mu        sync.Mutex
 	resolver  ObjectResolver
+	errState  *lazyErrState
 	strict    Object
 	overrides map[string]*Term
 	cache     map[string]*Term
+}
+
+// ResolverError returns the first ObjectResolver error recorded directly on v
+// if v is a lazy Object created by NewLazyObject, or nil otherwise.
+func ResolverError(v Value) error {
+	if ro, ok := v.(*resolverObj); ok {
+		return ro.errState.load()
+	}
+	return nil
+}
+
+// LazyObjectError walks v without resolving any unresolved lazy keys and
+// returns the first ObjectResolver error recorded on v or any nested value.
+func LazyObjectError(v Value) error {
+	switch x := v.(type) {
+	case *resolverObj:
+		if err := x.errState.load(); err != nil {
+			return err
+		}
+		x.mu.Lock()
+		strict := x.strict
+		var vals []*Term
+		if strict == nil {
+			vals = make([]*Term, 0, len(x.overrides)+len(x.cache))
+			for _, t := range x.overrides {
+				if t != nil {
+					vals = append(vals, t)
+				}
+			}
+			for _, t := range x.cache {
+				if t != nil {
+					vals = append(vals, t)
+				}
+			}
+		}
+		x.mu.Unlock()
+		if strict != nil {
+			return LazyObjectError(strict)
+		}
+		for _, t := range vals {
+			if err := LazyObjectError(t.Value); err != nil {
+				return err
+			}
+		}
+	case *object:
+		var found error
+		x.Until(func(_, val *Term) bool {
+			if val != nil {
+				if err := LazyObjectError(val.Value); err != nil {
+					found = err
+					return true
+				}
+			}
+			return false
+		})
+		return found
+	case *Array:
+		for i := range x.Len() {
+			if elem := x.Elem(i); elem != nil {
+				if err := LazyObjectError(elem.Value); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (ro *resolverObj) force() Object {
@@ -97,6 +177,7 @@ func (ro *resolverObj) Copy() Object {
 	}
 	return &resolverObj{
 		resolver:  ro.resolver,
+		errState:  ro.errState,
 		overrides: maps.Clone(ro.overrides),
 		cache:     maps.Clone(ro.cache),
 	}
@@ -111,8 +192,15 @@ func (ro *resolverObj) Intersect(other Object) [][3]*Term {
 }
 
 func (ro *resolverObj) Iter(f func(*Term, *Term) error) error {
-	for _, k := range ro.Keys() {
+	keys := ro.Keys()
+	if err := ro.errState.load(); err != nil {
+		return err
+	}
+	for _, k := range keys {
 		v := ro.Get(k)
+		if err := ro.errState.load(); err != nil {
+			return err
+		}
 		if v == nil {
 			continue
 		}
@@ -216,7 +304,8 @@ func (ro *resolverObj) Get(k *Term) *Term {
 
 	val, found, err := ro.resolver.Get(key)
 	if err != nil {
-		panic(LazyObjectErr{Err: err})
+		ro.errState.record(err)
+		return nil
 	}
 
 	var term *Term
@@ -293,7 +382,8 @@ func (ro *resolverObj) Keys() []*Term {
 
 	resolvedKeys, err := ro.resolver.Keys()
 	if err != nil {
-		panic(LazyObjectErr{Err: err})
+		ro.errState.record(err)
+		return nil
 	}
 
 	seen := make(map[string]struct{}, len(resolvedKeys)+len(overrideKeys))

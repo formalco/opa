@@ -382,17 +382,6 @@ func (q *Query) WithEvaluatedRuleTracker(t *EvaluatedRuleTracker) *Query {
 // evaluation may produce additional support modules that should be used in
 // conjunction with the partially evaluated queries.
 func (q *Query) PartialRun(ctx context.Context) (partials []ast.Body, support []*ast.Module, err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			if lazyErr, ok := r.(ast.LazyObjectErr); ok {
-				partials = nil
-				support = nil
-				err = lazyErr.Err
-				return
-			}
-			panic(r)
-		}
-	}()
 	q.partialNamespace = cmp.Or(q.partialNamespace, "partial")
 	if q.evaluated != nil && q.compiler != nil {
 		q.evaluated.WithAnnotationSet(q.compiler.GetAnnotationSet())
@@ -520,6 +509,11 @@ func (q *Query) PartialRun(ctx context.Context) (partials []ast.Body, support []
 		partials = append(partials, body)
 		return nil
 	})
+	if err == nil && q.input != nil {
+		if lazyErr := ast.LazyObjectError(q.input.Value); lazyErr != nil {
+			return nil, nil, lazyErr
+		}
+	}
 
 	if len(e.builtinErrors.errs) > 0 {
 		if q.strictBuiltinErrors {
@@ -566,16 +560,7 @@ func (q *Query) Run(ctx context.Context) (QueryResultSet, error) {
 
 // Iter executes the query and invokes the iter function with query results
 // produced by evaluating the query.
-func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			if lazyErr, ok := r.(ast.LazyObjectErr); ok {
-				err = lazyErr.Err
-				return
-			}
-			panic(r)
-		}
-	}()
+func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) error {
 	// Query evaluation must not be allowed if the compiler has errors and is in an undefined, possibly inconsistent state
 	if q.compiler != nil && len(q.compiler.Errors) > 0 {
 		return &Error{Code: InternalErr, Message: "compiler has errors"}
@@ -639,7 +624,12 @@ func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) (err err
 	e.caller = e
 	q.metrics.Timer(metrics.RegoQueryEval).Start()
 	defer q.metrics.Timer(metrics.RegoQueryEval).Stop()
-	err = e.Run(func(e *eval) error {
+	err := e.Run(func(e *eval) error {
+		if q.input != nil {
+			if lazyErr := ast.LazyObjectError(q.input.Value); lazyErr != nil {
+				return lazyErr
+			}
+		}
 		qr := make(QueryResult, e.bindings.size())
 		_ = e.bindings.Iter(nil, func(k, v *ast.Term) error {
 			qr[k.Value.(ast.Var)] = v
@@ -647,6 +637,9 @@ func (q *Query) Iter(ctx context.Context, iter func(QueryResult) error) (err err
 		}) // cannot return error
 		return iter(qr)
 	})
+	if err == nil && q.input != nil {
+		err = ast.LazyObjectError(q.input.Value)
+	}
 
 	if len(e.builtinErrors.errs) > 0 {
 		if q.strictBuiltinErrors {

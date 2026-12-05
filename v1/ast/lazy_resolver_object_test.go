@@ -172,24 +172,23 @@ func TestNewLazyObjectUntilShortCircuits(t *testing.T) {
 	}
 }
 
-func TestNewLazyObjectResolverErrorPanicsWithLazyObjectErr(t *testing.T) {
+func TestNewLazyObjectRecordsResolverError(t *testing.T) {
 	want := errors.New("boom")
 	r := &stubObjectResolver{
 		errs: map[string]error{"bad": want},
 	}
 	obj := ast.NewLazyObject(r)
+	cp := obj.Copy()
 
-	defer func() {
-		rec := recover()
-		lazyErr, ok := rec.(ast.LazyObjectErr)
-		if !ok {
-			t.Fatalf("expected LazyObjectErr panic, got %T (%v)", rec, rec)
-		}
-		if !errors.Is(lazyErr, want) {
-			t.Fatalf("expected wrapped %v, got %v", want, lazyErr)
-		}
-	}()
-	_ = obj.Get(ast.StringTerm("bad"))
+	if got := cp.Get(ast.StringTerm("bad")); got != nil {
+		t.Fatalf("expected nil on resolver error, got %v", got)
+	}
+	if err := ast.ResolverError(obj); !errors.Is(err, want) {
+		t.Fatalf("expected ResolverError %v, got %v", want, err)
+	}
+	if err := ast.LazyObjectError(obj); !errors.Is(err, want) {
+		t.Fatalf("expected LazyObjectError %v, got %v", want, err)
+	}
 }
 
 func TestNewLazyObjectConcurrentGet(t *testing.T) {
