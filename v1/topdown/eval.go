@@ -1641,6 +1641,12 @@ func (e *eval) biunifyRef(a, b *ast.Term, b1, b2 *bindings, iter unifyIterator) 
 	var termbindings *bindings
 
 	if ref[0].Equal(ast.InputRootDocument) {
+		if e.external != nil && len(ref) >= 2 {
+			handled, err := e.biunifyInputExternalRef(ref, b, b1, b2, iter)
+			if handled || err != nil {
+				return err
+			}
+		}
 		term = e.input
 		termbindings = b1
 	} else {
@@ -1666,6 +1672,72 @@ func (e *eval) biunifyRef(a, b *ast.Term, b1, b2 *bindings, iter unifyIterator) 
 	}
 
 	return eval.eval(iter)
+}
+
+func (e *eval) biunifyInputExternalRef(ref ast.Ref, b *ast.Term, b1, b2 *bindings, iter unifyIterator) (bool, error) {
+	groundLen := 1
+	for groundLen < len(ref) {
+		if !b1.Plug(ref[groundLen]).IsGround() {
+			break
+		}
+		groundLen++
+	}
+	if groundLen < 2 {
+		return false, nil
+	}
+
+	plugged := make(ast.Ref, groundLen)
+	plugged[0] = ref[0]
+	for i := 1; i < groundLen; i++ {
+		plugged[i] = b1.Plug(ref[i])
+	}
+
+	if refContainsNonScalar(plugged) || e.targetStack.Prefixed(plugged) || !e.external.Matches(plugged) {
+		return false, nil
+	}
+	if e.partial() && e.saveSet.Covers(plugged) {
+		return false, nil
+	}
+
+	extVal, err := e.external.Resolve(e, plugged)
+	if err != nil {
+		return true, err
+	}
+
+	var baseVal ast.Value
+	if e.input != nil {
+		if v, findErr := e.input.Value.Find(plugged[1:]); findErr == nil {
+			baseVal = v
+		}
+	}
+
+	var resolved ast.Value
+	switch {
+	case extVal == nil && baseVal == nil:
+		return true, nil
+	case extVal == nil:
+		resolved = baseVal
+	case baseVal == nil:
+		resolved = extVal
+	default:
+		var ok bool
+		resolved, ok = merge(extVal, baseVal)
+		if !ok {
+			return true, mergeConflictErr(ref[0].Location)
+		}
+	}
+
+	eval := evalTerm{
+		e:            e,
+		ref:          ref,
+		pos:          groundLen,
+		bindings:     b1,
+		term:         ast.NewTerm(resolved),
+		termbindings: b1,
+		rterm:        b,
+		rbindings:    b2,
+	}
+	return true, eval.eval(iter)
 }
 
 func (e *eval) biunifyComprehension(a, b *ast.Term, b1, b2 *bindings, swap bool, iter unifyIterator) error {
@@ -2158,6 +2230,10 @@ func (e *evalResolver) Resolve(ref ast.Ref) (ast.Value, error) {
 	}
 
 	if ref[0].Equal(ast.InputRootDocument) {
+		if e.e.external != nil && len(ref) >= 2 && !e.e.targetStack.Prefixed(ref) && !refContainsNonScalar(ref) && e.e.external.Matches(ref) {
+			e.e.instr.stopTimer(evalOpResolve)
+			return nil, ast.UnknownValueErr{}
+		}
 		if e.e.input != nil {
 			v, err := e.e.input.Value.Find(ref[1:])
 			if err != nil {
