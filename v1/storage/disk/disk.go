@@ -500,18 +500,23 @@ func (db *Store) Commit(ctx context.Context, txn storage.Transaction) error {
 	}
 	if underlying.write {
 		db.rmu.Lock() // blocks until all readers are done
+		// Deferred so that a panic below, such as one from a trigger that the
+		// caller recovers, does not leave the store locked.
+		defer db.wmu.Unlock()
+		defer db.rmu.Unlock()
+
 		event, err := underlying.Commit(ctx)
 		if err != nil {
+			// Treat the transaction as aborted: undo what Truncate already
+			// committed.
+			if db.backupDB != nil {
+				db.restoreBackup()
+			}
 			return err
 		}
-		write := false // read only txn
-		readOnly := db.db.NewTransaction(write)
-		readTxn := newTransaction(db.xid.Add(1), write, readOnly, nil, db.pm, db.partitions, db)
-		for h := range db.triggers {
-			h.cb(ctx, readTxn, event)
-		}
 
-		// cleanup backup db
+		// cleanup backup db, before running triggers: the commit succeeded, so a
+		// panicking trigger must not leave a backup behind for Abort to restore.
 		if db.backupDB != nil {
 			if err := db.cleanup(db.backupDB); err != nil {
 				panic(err)
@@ -519,8 +524,12 @@ func (db *Store) Commit(ctx context.Context, txn storage.Transaction) error {
 			db.backupDB = nil
 		}
 
-		db.rmu.Unlock()
-		db.wmu.Unlock()
+		write := false // read only txn
+		readOnly := db.db.NewTransaction(write)
+		readTxn := newTransaction(db.xid.Add(1), write, readOnly, nil, db.pm, db.partitions, db)
+		for h := range db.triggers {
+			h.cb(ctx, readTxn, event)
+		}
 	} else { // committing read txn
 		underlying.Abort(ctx)
 		db.rmu.RUnlock()
@@ -540,34 +549,37 @@ func (db *Store) Abort(ctx context.Context, txn storage.Transaction) {
 
 		if db.backupDB != nil {
 			db.rmu.Lock()
-
-			// update symlink to point to the backup db
-			symlink := filepath.Join(path.Dir(db.backupDB.Opts().Dir), symlinkKey)
-			// "active" -> "backupXXXX" is what we want, not
-			// "active" -> "DIR/backupXXX", since that won't work when using a relative directory
-			target := filepath.Base(db.backupDB.Opts().Dir)
-
-			err = createSymlink(target, symlink)
-			if err != nil {
-				panic(err)
-			}
-
-			// swap db
-			oldDb := db.db
-			db.db = db.backupDB
-			db.backupDB = nil
-
-			// cleanup existing db
-			if err := db.cleanup(oldDb); err != nil {
-				panic(err)
-			}
-
+			db.restoreBackup()
 			db.rmu.Unlock()
 		}
 
 		db.wmu.Unlock()
 	} else {
 		db.rmu.RUnlock()
+	}
+}
+
+// restoreBackup swaps the database saved by Truncate back in. The caller must
+// hold rmu for writing, and db.backupDB must not be nil.
+func (db *Store) restoreBackup() {
+	// update symlink to point to the backup db
+	symlink := filepath.Join(path.Dir(db.backupDB.Opts().Dir), symlinkKey)
+	// "active" -> "backupXXXX" is what we want, not
+	// "active" -> "DIR/backupXXX", since that won't work when using a relative directory
+	target := filepath.Base(db.backupDB.Opts().Dir)
+
+	if err := createSymlink(target, symlink); err != nil {
+		panic(err)
+	}
+
+	// swap db
+	oldDb := db.db
+	db.db = db.backupDB
+	db.backupDB = nil
+
+	// cleanup existing db
+	if err := db.cleanup(oldDb); err != nil {
+		panic(err)
 	}
 }
 

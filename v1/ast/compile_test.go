@@ -2824,6 +2824,22 @@ func TestCompilerCheckRuleConflictsDotsInRuleHeads(t *testing.T) {
 			err: "rego_type_error: rule data.pkg.p.q.r conflicts with:\n  rule data.pkg.p.q.r.s at mod0.rego:3\n  rule data.pkg.p.q.r.t at mod0.rego:4",
 		},
 		{
+			note: "non-var term in ref",
+			modules: modules(
+				`package pkg
+				default p := "foo"
+				p[input.x] := "bar"`),
+			err: "rego_type_error: conflicting rules data.pkg.p[input.x] found",
+		},
+		{
+			note: "single-value with other rule overlap, non-var term in ref",
+			modules: modules(
+				`package pkg
+				p := 1
+				p.q[input.x] := 2`),
+			err: "rego_type_error: rule data.pkg.p conflicts with:\n  rule data.pkg.p.q[input.x] at mod0.rego:3",
+		},
+		{
 			note: "single-value with other rule overlap, unknown key",
 			modules: modules(
 				`package pkg
@@ -11819,6 +11835,26 @@ func TestCompilerCheckRecursionDynamicCauseSkipsStaticEdge(t *testing.T) {
 	}
 }
 
+func TestCompilerCheckRecursionNonVarTermInRuleHeadRef(t *testing.T) {
+	c := NewCompiler()
+	c.Modules = map[string]*Module{
+		"p": module(`package p
+		r1 if data.p.r2
+		r2[r1] if true`),
+	}
+	compileStages(c, StageCheckRecursion)
+
+	expected := []string{
+		`rego_recursion_error: rule data.p.r1 is recursive: data.p.r1 -> data.p.r2[data.p.r1] -> data.p.r1`,
+		`rego_recursion_error: rule data.p.r2[data.p.r1] is recursive: data.p.r2[data.p.r1] -> data.p.r1 -> data.p.r2[data.p.r1]`,
+	}
+
+	result := compilerErrsToStringSlice(c.Errors)
+	if !slices.Equal(result, expected) {
+		t.Errorf("Expected %v but got: %v", expected, result)
+	}
+}
+
 func TestCompilerCheckRecursionRefVarEnumerationAcrossPackages(t *testing.T) {
 	c := NewCompiler()
 	c.Modules = map[string]*Module{
@@ -18504,5 +18540,51 @@ func TestCompilerRecompileHoistedImplicitBodies(t *testing.T) {
 				t.Fatal(c2.Errors)
 			}
 		})
+	}
+}
+
+func TestCompilerWithCompileInPlace(t *testing.T) {
+	src := "package test\n\np if {\n\tx := input.a\n\tx == 1\n}\n"
+
+	// By default, Compile copies: the modules it is given stay as they were.
+	kept := MustParseModule(src)
+	c := NewCompiler()
+	if c.Compile(map[string]*Module{"test.rego": kept}); c.Failed() {
+		t.Fatal(c.Errors)
+	}
+	if c.Modules["test.rego"] == kept {
+		t.Fatal("expected Compile to copy the module")
+	}
+	if !kept.Equal(MustParseModule(src)) {
+		t.Error("expected the module Compile was given to stay as it was")
+	}
+
+	// With CompileInPlace, it doesn't: the module it is given is the one it
+	// compiled, rewritten.
+	mutated := MustParseModule(src)
+	c2 := NewCompiler().WithCompileInPlace(true)
+	if c2.Compile(map[string]*Module{"test.rego": mutated}); c2.Failed() {
+		t.Fatal(c2.Errors)
+	}
+	if c2.Modules["test.rego"] != mutated {
+		t.Fatal("expected Compile to use the module it was given")
+	}
+	if mutated.Equal(MustParseModule(src)) {
+		t.Error("expected the module Compile was given to be compiled in place")
+	}
+	if !c2.Modules["test.rego"].Equal(c.Modules["test.rego"]) {
+		t.Error("expected compiling in place to give the module compiling a copy gives")
+	}
+}
+
+func TestCompilerCompileInPlaceKeepModulesConflict(t *testing.T) {
+	c := NewCompiler().WithCompileInPlace(true).WithKeepModules(true)
+	c.Compile(map[string]*Module{"test.rego": MustParseModule("package test")})
+	if !c.Failed() {
+		t.Fatal("expected compilation to fail")
+	}
+	exp := "WithCompileInPlace and WithKeepModules cannot be combined"
+	if len(c.Errors) != 1 || c.Errors[0].Message != exp {
+		t.Fatalf("expected error %q, got %v", exp, c.Errors)
 	}
 }

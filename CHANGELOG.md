@@ -3,6 +3,8 @@
 All notable changes to this project will be documented in this file. This
 project adheres to [Semantic Versioning](http://semver.org/).
 
+## Unreleased
+
 ## 1.23.2
 
 This release addresses a security issue in OPA, and is otherwise the same code as v1.23.1.
