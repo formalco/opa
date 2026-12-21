@@ -783,7 +783,8 @@
           "type": "array"
         },
         "type": "function"
-      }
+      },
+      "nondeterministic": true
     },
     {
       "name": "crypto.x509.parse_and_verify_certificates_with_options",
@@ -827,7 +828,8 @@
           "type": "array"
         },
         "type": "function"
-      }
+      },
+      "nondeterministic": true
     },
     {
       "name": "crypto.x509.parse_certificate_request",
