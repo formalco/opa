@@ -2638,7 +2638,9 @@ with all others being treated as intermediates.`,
 			types.NewArray(nil, types.NewObject(nil, types.NewDynamicProperty(types.S, types.A))),
 		}, nil)).Description("array of `[valid, certs]`: if the input certificate chain could be verified then `valid` is `true` and `certs` is an array of X.509 certificates represented as objects; if the input certificate chain could not be verified then `valid` is `false` and `certs` is `[]`"),
 	),
-	CanSkipBctx: true,
+	// Verifies against wall-clock time, so the result depends on when evaluation runs.
+	Nondeterministic: true,
+	CanSkipBctx:      false,
 }
 
 var CryptoX509ParseAndVerifyCertificatesWithOptions = &Builtin{
@@ -2663,7 +2665,9 @@ with all others being treated as intermediates.`,
 			types.NewArray(nil, types.NewObject(nil, types.NewDynamicProperty(types.S, types.A))),
 		}, nil)).Description("array of `[valid, certs]`: if the input certificate chain could be verified then `valid` is `true` and `certs` is an array of X.509 certificates represented as objects; if the input certificate chain could not be verified then `valid` is `false` and `certs` is `[]`"),
 	),
-	CanSkipBctx: true,
+	// Verifies against wall-clock time unless options.CurrentTime is set.
+	Nondeterministic: true,
+	CanSkipBctx:      false,
 }
 
 var CryptoX509ParseCertificateRequest = &Builtin{

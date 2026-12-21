@@ -3598,6 +3598,28 @@ func TestTopDownPartialEval(t *testing.T) {
 			},
 			wantQueries: []string{""}, // unconditional true
 		},
+		{
+			note:     "nondeterministic builtin crypto.x509.parse_and_verify_certificates saved during PE",
+			query:    "data.test.p",
+			unknowns: []string{"input.x"},
+			modules: []string{`package test
+			p if {
+				input.x == 1
+				crypto.x509.parse_and_verify_certificates("invalid")[0]
+			}`},
+			wantQueries: []string{`input.x = 1; crypto.x509.parse_and_verify_certificates("invalid", __local0__1); __local0__1[0]`},
+		},
+		{
+			note:     "nondeterministic builtin crypto.x509.parse_and_verify_certificates_with_options saved during PE",
+			query:    "data.test.p",
+			unknowns: []string{"input.x"},
+			modules: []string{`package test
+			p if {
+				input.x == 1
+				crypto.x509.parse_and_verify_certificates_with_options("invalid", {})[0]
+			}`},
+			wantQueries: []string{`input.x = 1; crypto.x509.parse_and_verify_certificates_with_options("invalid", {}, __local0__1); __local0__1[0]`},
+		},
 
 		{
 			note:  "default function, result not collected (non-false default value)",
