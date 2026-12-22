@@ -111,3 +111,20 @@ func TestWatchObjectKey_WholeObjectOperationsMarkRead(t *testing.T) {
 		})
 	}
 }
+
+func TestWatchObjectKey_CopyValueIsolatesMutations(t *testing.T) {
+	var read atomic.Bool
+	w := makeWatchedCol(&read)
+
+	copied, ok := CopyValue(w).(Object)
+	if !ok {
+		t.Fatalf("expected Object, got %T", CopyValue(w))
+	}
+	copied.Insert(StringTerm("name"), StringTerm("mutated"))
+	if got := w.Get(StringTerm("name")); !got.Equal(StringTerm("email")) {
+		t.Fatalf("original watched object was mutated: got %v", got)
+	}
+	if !read.Load() {
+		t.Fatal("CopyValue on watched object must mark read")
+	}
+}

@@ -375,6 +375,8 @@ func CopyValue(v Value) Value {
 		return v.Copy()
 	case *object:
 		return v.Copy()
+	case *watchedObj:
+		return v.Copy()
 	case *ArrayComprehension:
 		return v.Copy()
 	case *ObjectComprehension:
