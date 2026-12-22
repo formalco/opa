@@ -2452,13 +2452,18 @@ func (obj *object) sortedKeys() []*objectElem {
 // Compare compares obj to other, return <0, 0, or >0 if it is less than, equal to,
 // or greater than other.
 func (obj *object) Compare(other Value) int {
-	if x, ok := other.(*watchedObj); ok {
-		x.markRead()
-		other = x.inner
+	for {
+		switch x := other.(type) {
+		case *watchedObj:
+			x.markRead()
+			other = x.inner
+		case *lazyObj:
+			other = x.force()
+		default:
+			goto unwrapped
+		}
 	}
-	if x, ok := other.(*lazyObj); ok {
-		other = x.force()
-	}
+unwrapped:
 	if c := valueTypeCompare(obj, other); c != 0 {
 		return c
 	}
@@ -2859,7 +2864,11 @@ func filterObject(o Value, filter Value) (Value, error) {
 		return o, nil
 	}
 
-	if w, ok := filter.(*watchedObj); ok {
+	for {
+		w, ok := filter.(*watchedObj)
+		if !ok {
+			break
+		}
 		w.markRead()
 		filter = w.inner
 	}

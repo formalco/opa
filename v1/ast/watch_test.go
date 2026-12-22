@@ -141,3 +141,28 @@ func TestWatchObjectKey_ObjectFromObjectMarksRead(t *testing.T) {
 		t.Fatal("objectFromObject on watched object must mark read")
 	}
 }
+
+func TestWatchObjectKey_NestedWatchers(t *testing.T) {
+	var readA, readB atomic.Bool
+	base := NewObject(
+		[2]*Term{StringTerm("a"), StringTerm("1")},
+		[2]*Term{StringTerm("b"), StringTerm("2")},
+	)
+	nested := WatchObjectKey(WatchObjectKey(base, "a", &readA), "b", &readB)
+
+	if cmp := base.Compare(nested); cmp != 0 {
+		t.Fatalf("expected Compare == 0, got %d", cmp)
+	}
+	if !readA.Load() || !readB.Load() {
+		t.Fatal("Compare against nested watched objects must mark both watchers as read")
+	}
+
+	readA.Store(false)
+	readB.Store(false)
+	if !ValueEqual(base, nested) {
+		t.Fatal("expected ValueEqual == true")
+	}
+	if !readA.Load() || !readB.Load() {
+		t.Fatal("ValueEqual against nested watched objects must mark both watchers as read")
+	}
+}
