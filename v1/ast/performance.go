@@ -130,6 +130,9 @@ func objectFromObject(obj Object) (imp *object) {
 		return t
 	case *lazyObj:
 		return t.force().(*object)
+	case *watchedObj:
+		t.markRead()
+		return objectFromObject(t.inner)
 	}
 	panic(fmt.Sprintf("objectFromObject: unknown ast.Object implementation %T", obj))
 }

@@ -128,3 +128,16 @@ func TestWatchObjectKey_CopyValueIsolatesMutations(t *testing.T) {
 		t.Fatal("CopyValue on watched object must mark read")
 	}
 }
+
+func TestWatchObjectKey_ObjectFromObjectMarksRead(t *testing.T) {
+	var read atomic.Bool
+	w := makeWatchedCol(&read)
+
+	got := objectFromObject(w)
+	if got.Len() != 3 {
+		t.Fatalf("expected len 3, got %d", got.Len())
+	}
+	if !read.Load() {
+		t.Fatal("objectFromObject on watched object must mark read")
+	}
+}
