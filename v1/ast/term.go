@@ -244,6 +244,9 @@ func valueToInterface(v Value, resolver Resolver, opt JSONOpt) (any, error) {
 			return valueToInterface(v.force(), resolver, opt)
 		}
 		return v.native, nil
+	case *watchedObj:
+		v.markRead()
+		return valueToInterface(v.inner, resolver, opt)
 	case Set:
 		buf := make([]any, 0, v.Len())
 		iter := func(x *Term) error {
@@ -371,6 +374,8 @@ func CopyValue(v Value) Value {
 	case Set:
 		return v.Copy()
 	case *object:
+		return v.Copy()
+	case *watchedObj:
 		return v.Copy()
 	case *ArrayComprehension:
 		return v.Copy()
@@ -1513,10 +1518,14 @@ func ArrayTerm(a ...*Term) *Term {
 // use the provided term slice.
 func NewArray(a ...*Term) *Array {
 	hs := make([]int, len(a))
+	watched := false
 	for i, e := range a {
 		hs[i] = e.Value.Hash()
+		if hasWatched(e.Value) {
+			watched = true
+		}
 	}
-	arr := &Array{elems: a, hashs: hs, ground: util.Every(a, (*Term).IsGround)}
+	arr := &Array{elems: a, hashs: hs, ground: util.Every(a, (*Term).IsGround), watched: watched}
 	arr.rehash()
 	return arr
 }
@@ -1534,19 +1543,21 @@ func NewArrayWithCapacity(capacity int) *Array {
 // same types as defined by JSON with the exception that they can contain Vars
 // and References.
 type Array struct {
-	elems  []*Term
-	hashs  []int // element hashes
-	hash   int
-	ground bool
+	elems   []*Term
+	hashs   []int // element hashes
+	hash    int
+	ground  bool
+	watched bool
 }
 
 // Copy returns a deep copy of arr.
 func (arr *Array) Copy() *Array {
 	return &Array{
-		elems:  termSliceCopy(arr.elems),
-		hashs:  slices.Clone(arr.hashs),
-		hash:   arr.hash,
-		ground: arr.ground,
+		elems:   termSliceCopy(arr.elems),
+		hashs:   slices.Clone(arr.hashs),
+		hash:    arr.hash,
+		ground:  arr.ground,
+		watched: arr.watched,
 	}
 }
 
@@ -1673,6 +1684,9 @@ func (arr *Array) rehash() {
 // set sets the element i of arr.
 func (arr *Array) set(i int, v *Term) {
 	arr.ground = arr.ground && v.IsGround()
+	if hasWatched(v.Value) {
+		arr.watched = true
+	}
 	arr.elems[i] = v
 
 	// arr.hash is the sum of arr.hashs, so swapping one element's hash in is
@@ -1743,6 +1757,9 @@ func (arr *Array) Append(v *Term) *Array {
 	cpy.hashs = append(arr.hashs, vhs)
 	cpy.hash += vhs
 	cpy.ground = arr.ground && v.IsGround()
+	if hasWatched(v.Value) {
+		cpy.watched = true
+	}
 	return &cpy
 }
 
@@ -2023,6 +2040,9 @@ func (s *set) Slice() []*Term {
 // guard against mutating the shared interned empty set. Callers that extend a
 // set which may be shared must go through Add, which enforces that invariant.
 func (s *set) insert(x *Term, resetSortGuard bool) {
+	if hasWatched(x.Value) {
+		markWatched(x.Value)
+	}
 	hash := x.Hash()
 	insertHash := hash
 
@@ -2117,6 +2137,12 @@ func NewObject(t ...[2]*Term) Object {
 	elems := make([]objectElem, n)
 	for i, kv := range t {
 		key, val := kv[0], kv[1]
+		if hasWatched(key.Value) {
+			markWatched(key.Value)
+		}
+		if hasWatched(val.Value) {
+			obj.watched = true
+		}
 		elems[i] = objectElem{key: key, value: val}
 		obj.keys[i] = &elems[i]
 
@@ -2387,6 +2413,7 @@ type object struct {
 	ground    int // number of key and value grounds. Counting is required to support insert's key-value replace.
 	hash      int
 	sortGuard sync.Once // Prevents race condition around sorting.
+	watched   bool
 }
 
 func newobject(n int) *object {
@@ -2425,9 +2452,18 @@ func (obj *object) sortedKeys() []*objectElem {
 // Compare compares obj to other, return <0, 0, or >0 if it is less than, equal to,
 // or greater than other.
 func (obj *object) Compare(other Value) int {
-	if x, ok := other.(*lazyObj); ok {
-		other = x.force()
+	for {
+		switch x := other.(type) {
+		case *watchedObj:
+			x.markRead()
+			other = x.inner
+		case *lazyObj:
+			other = x.force()
+		default:
+			goto unwrapped
+		}
 	}
+unwrapped:
 	if c := valueTypeCompare(obj, other); c != 0 {
 		return c
 	}
@@ -2458,6 +2494,9 @@ func (obj *object) Equal(other Value) bool {
 		ob2 = v
 	case *lazyObj:
 		return obj.Equal(v.force())
+	case *watchedObj:
+		v.markRead()
+		return obj.Equal(v.inner)
 	}
 
 	if obj == ob2 {
@@ -2556,6 +2595,7 @@ func (obj *object) Copy() Object {
 		sortGuard: sync.Once{},
 		hash:      obj.hash,
 		ground:    obj.ground,
+		watched:   obj.watched,
 	}
 
 	if n == 0 {
@@ -2766,6 +2806,12 @@ func (*object) get(*Term) *objectElem {
 // NOTE(philipc): We assume a many-readers, single-writer model here.
 // This method should NOT be used concurrently, or else we risk data races.
 func (obj *object) insert(k, v *Term, resetSortGuard bool) {
+	if hasWatched(k.Value) {
+		markWatched(k.Value)
+	}
+	if hasWatched(v.Value) {
+		obj.watched = true
+	}
 	hash := k.Hash()
 	head := obj.elems[hash]
 
@@ -2818,6 +2864,14 @@ func filterObject(o Value, filter Value) (Value, error) {
 		return o, nil
 	}
 
+	for {
+		w, ok := filter.(*watchedObj)
+		if !ok {
+			break
+		}
+		w.markRead()
+		filter = w.inner
+	}
 	filteredObj, ok := filter.(*object)
 	if !ok {
 		return nil, fmt.Errorf("invalid filter value %q, expected an object", filter)
@@ -2872,6 +2926,9 @@ func filterObject(o Value, filter Value) (Value, error) {
 			return nil
 		})
 		return values, err
+	case *watchedObj:
+		v.markRead()
+		return filterObject(v.inner, filter)
 	default:
 		return nil, fmt.Errorf("invalid object value type %q", v)
 	}
